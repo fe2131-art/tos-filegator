@@ -1,0 +1,86 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # FileGator 8.0.2 is a multi-user web file manager: browse,
+    # upload, download, edit and share files from the browser, with
+    # per-user home folders and permissions. Version 8 is a rewrite
+    # in Go as a single static binary; no database is needed and
+    # accounts live in private/users.json.
+    # Packaged unmodified from the upstream author's official
+    # Docker Hub image filegator/filegator:v8.0.2, version-pinned
+    # for amd64 and arm64 (verified from the Docker Hub API), not
+    # latest. The image is about 9.5 MB.
+    # One container; all state lives in the one app data folder
+    # below, so no external database or service is needed.
+    # Licence: MIT (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); FileGator is a project of Milos
+    # Stojanovic and contributors. This package is not affiliated
+    # with or endorsed by the upstream author.
+    # The upstream image already runs as unprivileged uid/gid
+    # 65532 (USER 65532:65532 in its Dockerfile, data owned by
+    # that user), so this package keeps that user: no root, no
+    # privileged mode, no host networking and no devices.
+    image: filegator/filegator:v8.0.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "65532:65532"
+    # First start, before the web server accepts any request: the
+    # upstream image ships a published default admin password
+    # (admin/admin123), so this package never lets an instance
+    # start with it. The entrypoint generates a random 24-character
+    # admin password on first start and stores it mode 600 in
+    # /data/private/admin-password.txt (never printed to the log),
+    # then hands it to the server through the upstream-supported
+    # FILEGATOR_ADMIN_PASSWORD variable, which only applies while
+    # an administrator still uses the default password and is
+    # ignored once the password has been changed, so reusing the
+    # stored value on later starts cannot reset a password the
+    # administrator chose. Sign in as admin with that generated
+    # password and change it in Admin -> Users. To rotate it,
+    # stop the app, delete admin-password.txt, change the password
+    # in the admin area first if the current one is known, and
+    # start the app again. Guest (anonymous) access is off by
+    # default: the guest account ships with no permissions.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data/private
+        if [ ! -s /data/private/admin-password.txt ]; then
+          umask 077
+          head -c 300 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 24 > /data/private/admin-password.txt.tmp
+          chmod 600 /data/private/admin-password.txt.tmp
+          mv /data/private/admin-password.txt.tmp /data/private/admin-password.txt
+        fi
+        FILEGATOR_ADMIN_PASSWORD=$(cat /data/private/admin-password.txt)
+        export FILEGATOR_ADMIN_PASSWORD
+        exec /usr/local/bin/filegator -init -addr 0.0.0.0:8080 -config /data/private/config.json
+    # One mount: the app data folder's data/ is /data in the
+    # container. It holds private/ (config.json, users.json and
+    # the generated admin-password.txt) and repository/ (the
+    # managed files). Deleting the app data folder deletes the
+    # accounts, the configuration and the managed files together,
+    # so keep a private backup of the files.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Web UI: http://<NAS>:19134/ (8080 inside the container).
+    # No other port is published. Plain HTTP, so keep port 19134
+    # on a trusted LAN only and never forward it to the internet.
+    ports:
+      - "19134:8080"
+    # Healthcheck: the alpine image ships busybox wget, so probe
+    # the upstream /api/ping endpoint on loopback (returns
+    # {"status":"ok"} once the server is up).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19134
+    protocol: http
